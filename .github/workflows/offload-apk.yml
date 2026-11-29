@@ -1,14 +1,39 @@
-from pathlib import Path
-p=Path('work/bandix/.github/workflows/offload-apk.yml')
-s=p.read_text(encoding='utf-8-sig')
-s=s.replace('''      - name: Publish backend APK
-        uses: softprops/action-gh-release@v2
+name: Selective offload backend APK
+on:
+  push:
+    branches: [feature/selective-offload]
+    paths:
+      - '.github/workflows/offload-apk.yml'
+      - 'openwrt-bandix-plus/**'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select backend package
+        run: printf '%s\n' 'CONFIG_PACKAGE_bandix-plus=m' > .config
+      - name: Build APK package
+        uses: openwrt/gh-action-sdk@main
+        env:
+          ARCH: aarch64_cortex-a53
+          PACKAGES: openwrt-bandix-plus
+          NO_SHFMT_CHECK: 1
+          V: s
+      - name: Collect backend package
+        run: |
+          mkdir -p upload
+          find bin/packages -type f -name 'bandix-plus-*.apk' -exec cp '{}' upload/ \;
+          test "$(find upload -name '*.apk' | wc -l)" -eq 1
+          cd upload
+          sha256sum *.apk > SHA256SUMS-APK
+      - uses: actions/upload-artifact@v4
         with:
-          tag_name: v0.1.3-offload.1
-          prerelease: true
-          make_latest: false
-          files: upload/*
-''','''      - name: Attach backend APK to tested core release
+          name: bandix-plus-aarch64-selective-offload-apk
+          path: upload/*
+      - name: Attach backend APK to tested core release
         uses: actions/github-script@v7
         with:
           script: |
@@ -18,15 +43,18 @@ s=s.replace('''      - name: Publish backend APK
             const repo = context.repo.repo;
             const tag = 'v0.1.3-offload.2';
             const { data: release } = await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+            const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
+              owner, repo, release_id: release.id, per_page: 100
+            });
             for (const name of fs.readdirSync('upload')) {
               if (!name.endsWith('.apk') && name !== 'SHA256SUMS-APK') continue;
-              if (release.assets.some(asset => asset.name === name)) continue;
+              if (assets.some(asset => asset.name === name)) continue;
               await github.rest.repos.uploadReleaseAsset({
                 owner,
                 repo,
                 release_id: release.id,
                 name,
                 data: fs.readFileSync(path.join('upload', name)),
-                headers: { 'content-type': name.endsWith('.apk') ? 'application/vnd.android.package-archive' : 'text/plain' }
+                headers: { 'content-type': 'application/octet-stream' }
               });
             }

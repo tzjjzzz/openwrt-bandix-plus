@@ -71,7 +71,7 @@ make package/luci-app-bandix-plus/compile V=s
 
 ## APK 升级
 
-后端安装包待新版本 CI 发布，目标预发布为 `v0.1.3-offload.2`，包版本为 `bandix-plus-0.1.3-r3.apk`，架构为 `aarch64_cortex-a53`。
+后端安装包已发布，预发布为 `v0.1.3-offload.2`，包版本为 `bandix-plus-0.1.3-r3.apk`，架构为 `aarch64_cortex-a53`。
 APK SHA256 为 `c1f365cdf6d0cf3fbed9ad1893bbf2e029de9713fc4c25a86cfda89002465df2`。
 包内含核心程序、procd 启动脚本、UCI 配置和补齐默认值的升级脚本。新增功能默认关闭。
 
