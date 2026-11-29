@@ -54,7 +54,7 @@ logread -e bandix-plus
 
 ## 验证范围
 
-CI 运行 `46249675417` 已通过 95 项核心单元测试和 2 项隔离网络命名空间测试，并成功编译 aarch64 musl 二进制。命名空间测试覆盖 nft 规则创建与恢复，以及真实 Netlink 查询和 DESTROY 事件。LuCI 分支运行 `46249274751` 已通过 10 项设置校验、RPC 注册和刷新逻辑测试。OpenWrt apk 软件包构建及路由器加载尚待验证。
+CI 运行 `46249675417` 已通过 95 项核心单元测试和 2 项隔离网络命名空间测试，并成功编译 aarch64 musl 二进制。命名空间测试覆盖 nft 规则创建与恢复，以及真实 Netlink 查询和 DESTROY 事件。LuCI 分支运行 `46249274751` 已通过 10 项设置校验、RPC 注册和刷新逻辑测试。后端 APK 构建运行 `46257592122` 已通过，LuCI APK 构建运行 `46253087310` 已通过。已下载验证后端 APK 的 SHA256、aarch64_cortex-a53 架构、AArch64 ELF 和启动脚本、配置默认值。路由器加载尚待验证。
 
 IPQ50xx 的 PPE、nss-wifi、OpenClash 并存场景仍需在路由器上验收。检查 guest 的 TCP 与 UDP 双向限速、LAN 的 HW_OFFLOAD 保留、固件防火墙重载后的恢复，以及持续下载时 conntrack 计数是否增长。CPU 和内存占用需要在该路由器的实际连接量下测量。
 
@@ -68,3 +68,32 @@ make package/luci-app-bandix-plus/compile V=s
 ```
 
 在导入这两个分支的软件包目录并完成 feeds 配置后，于固件源码根目录运行上述命令。产物格式由固件构建系统决定，支持使用 apk 的固件构建流程。
+
+## APK 升级
+
+后端安装包已发布到本仓库预发布 `v0.1.3-offload.1`，文件为 `bandix-plus-0.1.3-r2.apk`，架构为 `aarch64_cortex-a53`。
+SHA256 为 `2b46f31924e2b193d03dceecde64882951b26b719af96c27d27490f27dca1c9d`。
+包内含核心程序、procd 启动脚本、UCI 配置和补齐默认值的升级脚本。新增功能默认关闭。
+
+在路由器执行以下命令。此包使用 CI 构建密钥签名，安装时使用 `--allow-untrusted`，下载后先验证固定 SHA256。
+
+```sh
+(
+    cd /tmp || exit 1
+    wget -O bandix-plus-0.1.3-r2.apk 'https://github.com/tzjjzzz/openwrt-bandix-plus/releases/download/v0.1.3-offload.1/bandix-plus-0.1.3-r2.apk' || exit 1
+    printf '%s  %s\n' '2b46f31924e2b193d03dceecde64882951b26b719af96c27d27490f27dca1c9d' 'bandix-plus-0.1.3-r2.apk' | sha256sum -c - || exit 1
+    apk add --allow-untrusted /tmp/bandix-plus-0.1.3-r2.apk || exit 1
+    /etc/init.d/bandix-plus restart
+)
+```
+
+升级后确认版本及状态接口。
+
+```sh
+apk list --installed 'bandix-plus'
+PORT="$(uci -q get bandix_plus.general.port)"
+wget -qO- "http://127.0.0.1:${PORT:-8787}/api/collection_status"
+echo
+```
+
+配套 LuCI 安装包在 `tzjjzzz/luci-app-bandix-plus` 的预发布 `v0.1.3-r3-offload.1`。
