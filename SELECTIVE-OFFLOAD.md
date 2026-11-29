@@ -72,7 +72,7 @@ make package/luci-app-bandix-plus/compile V=s
 ## APK 升级
 
 后端安装包待新版本 CI 发布，目标预发布为 `v0.1.3-offload.2`，包版本为 `bandix-plus-0.1.3-r3.apk`，架构为 `aarch64_cortex-a53`。
-新 APK 的 SHA256 将在构建通过后补入。
+APK SHA256 为 `c1f365cdf6d0cf3fbed9ad1893bbf2e029de9713fc4c25a86cfda89002465df2`。
 包内含核心程序、procd 启动脚本、UCI 配置和补齐默认值的升级脚本。新增功能默认关闭。
 
 在路由器执行以下命令。此包使用 CI 构建密钥签名，安装时使用 `--allow-untrusted`，下载后先验证发布页提供的 SHA256SUMS-APK。
@@ -81,7 +81,7 @@ make package/luci-app-bandix-plus/compile V=s
 (
     cd /tmp || exit 1
     wget -O bandix-plus-0.1.3-r3.apk 'https://github.com/tzjjzzz/openwrt-bandix-plus/releases/download/v0.1.3-offload.2/bandix-plus-0.1.3-r3.apk' || exit 1
-    printf '%s  %s\n' 'APK_SHA256' 'bandix-plus-0.1.3-r3.apk' | sha256sum -c - || exit 1
+    printf '%s  %s\n' 'c1f365cdf6d0cf3fbed9ad1893bbf2e029de9713fc4c25a86cfda89002465df2' 'bandix-plus-0.1.3-r3.apk' | sha256sum -c - || exit 1
     apk add --allow-untrusted /tmp/bandix-plus-0.1.3-r3.apk || exit 1
     /etc/init.d/bandix-plus restart
 )
