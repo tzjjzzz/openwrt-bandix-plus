@@ -1,0 +1,42 @@
+name: Selective offload backend APK
+on:
+  push:
+    branches: [feature/selective-offload]
+    paths:
+      - '.github/workflows/offload-apk.yml'
+      - 'openwrt-bandix-plus/**'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select backend package
+        run: printf '%s\n' 'CONFIG_PACKAGE_bandix-plus=m' > .config
+      - name: Build APK package
+        uses: openwrt/gh-action-sdk@main
+        env:
+          ARCH: aarch64_cortex-a53
+          PACKAGES: bandix-plus
+          NO_SHFMT_CHECK: 1
+          V: s
+      - name: Collect backend package
+        run: |
+          mkdir -p upload
+          find bin/packages -type f -name 'bandix-plus-*.apk' -exec cp '{}' upload/ \;
+          test "$(find upload -name '*.apk' | wc -l)" -eq 1
+          cd upload
+          sha256sum *.apk > SHA256SUMS-APK
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bandix-plus-aarch64-selective-offload-apk
+          path: upload/*
+      - name: Publish backend APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.3-offload.1
+          prerelease: true
+          make_latest: false
+          files: upload/*
