@@ -212,7 +212,7 @@ fn account(snapshot: &mut Snapshot, owner: Owner, version: u8, bytes: [u64; 2]) 
     }
 }
 
-fn run(socket: Socket, ifaces: Vec<String>, interval: u64, output: &Mutex<Snapshot>, stop: &AtomicBool) -> anyhow::Result<()> {
+fn run(mut socket: Socket, ifaces: Vec<String>, interval: u64, output: &Mutex<Snapshot>, stop: &AtomicBool) -> anyhow::Result<()> {
     let mut ledger = Ledger::default();
     let mut snapshot = Snapshot::default();
     snapshot.status.enabled_interfaces = ifaces.clone();
@@ -238,7 +238,13 @@ fn run(socket: Socket, ifaces: Vec<String>, interval: u64, output: &Mutex<Snapsh
             dump_interrupted = false;
         }
         if pending.is_some_and(|since| since.elapsed() > Duration::from_secs(30)) {
-            anyhow::bail!("conntrack dump timed out; restart service to reconnect");
+            snapshot.status.lost_event_batches += 1;
+            snapshot.status.error = Some("Conntrack dump timed out; socket reconnected, ended connections may be undercounted".into());
+            log::warn!("conntrack dump timed out; reconnecting socket");
+            socket = Socket::open()?;
+            pending = None;
+            next_dump = Instant::now();
+            continue;
         }
         let length = match socket.receive(&mut buffer) {
             Ok(n) => n,
@@ -247,6 +253,7 @@ fn run(socket: Socket, ifaces: Vec<String>, interval: u64, output: &Mutex<Snapsh
                 snapshot.status.lost_event_batches += 1;
                 snapshot.status.error = Some("Netlink overflow; ended connections may be undercounted".into());
                 log::warn!("conntrack Netlink overflow; requesting resynchronization");
+                dump_interrupted = true;
                 next_dump = Instant::now();
                 *output.lock().unwrap() = snapshot.clone();
                 continue;
@@ -355,5 +362,192 @@ fn process(
     }
     if record.destroyed {
         bound.remove(&record.key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conntrack_wire::Tuple;
+
+    fn sample_record() -> Record {
+        let tuple = Tuple {
+            src: "10.10.10.100".parse().unwrap(),
+            dst: "1.1.1.1".parse().unwrap(),
+            protocol: 6,
+            source_port: 49199,
+            destination_port: 443,
+            icmp: vec![],
+        };
+        Record {
+            key: Key {
+                id: 42,
+                zone: 0,
+                original: tuple.clone(),
+                reply: Tuple {
+                    src: tuple.dst,
+                    dst: "203.0.113.2".parse().unwrap(),
+                    source_port: 443,
+                    destination_port: 53000,
+                    ..tuple
+                },
+            },
+            bytes: Some([100, 2000]),
+            destroyed: false,
+            created: false,
+        }
+    }
+
+    #[test]
+    fn nat_owner_and_final_event_are_counted_once() {
+        let mut record = sample_record();
+        let owner = Owner {
+            ifindex: 7,
+            mac: [2, 0, 0, 0, 0, 1],
+            reverse: false,
+        };
+        let addresses = [(record.key.original.src, owner)].into();
+        let mut snapshot = Snapshot::default();
+        let mut bound = HashMap::new();
+        let mut ledger = Ledger::default();
+        process(&record, &addresses, &mut bound, &mut ledger, &mut snapshot, false);
+        record.bytes = Some([150, 3000]);
+        record.destroyed = true;
+        // Neighbour disappeared before DESTROY; cached ownership remains valid.
+        process(&record, &HashMap::new(), &mut bound, &mut ledger, &mut snapshot, false);
+        process(&record, &addresses, &mut bound, &mut ledger, &mut snapshot, false);
+        let down = InterfaceTrafficKey {
+            ifindex: 7,
+            direction: 2,
+            ip_version: 4,
+            _pad: [0; 2],
+        };
+        assert_eq!(snapshot.interfaces[&down].bytes, 3000);
+        assert_eq!(snapshot.interfaces[&InterfaceTrafficKey { direction: 1, ..down }].bytes, 150);
+    }
+
+    #[test]
+    fn dnat_owner_reverses_directions() {
+        let record = sample_record();
+        let owner = Owner {
+            ifindex: 8,
+            mac: [2, 0, 0, 0, 0, 2],
+            reverse: false,
+        };
+        let addresses = [(record.key.reply.src, owner)].into();
+        let mut snapshot = Snapshot::default();
+        process(
+            &record,
+            &addresses,
+            &mut HashMap::new(),
+            &mut Ledger::default(),
+            &mut snapshot,
+            false,
+        );
+        let up = InterfaceTrafficKey {
+            ifindex: 8,
+            direction: 1,
+            ip_version: 4,
+            _pad: [0; 2],
+        };
+        assert_eq!(snapshot.interfaces[&up].bytes, 2000);
+    }
+
+    #[test]
+    #[ignore = "requires root in an isolated network namespace and nft/ip/conntrack"]
+    fn netlink_namespace_accounting() {
+        use std::process::Command;
+        for args in [vec!["link", "set", "lo", "up"]] {
+            assert!(Command::new("ip").args(args).status().unwrap().success());
+        }
+        std::fs::write("/proc/sys/net/netfilter/nf_conntrack_acct", "1").unwrap();
+        for args in [
+            vec!["add", "table", "inet", "ctprobe"],
+            vec![
+                "add",
+                "chain",
+                "inet",
+                "ctprobe",
+                "output",
+                "{ type filter hook output priority 0; policy accept; }",
+            ],
+            vec![
+                "add",
+                "rule",
+                "inet",
+                "ctprobe",
+                "output",
+                "ct",
+                "state",
+                "new,established",
+                "counter",
+            ],
+        ] {
+            assert!(Command::new("nft").args(args).status().unwrap().success());
+        }
+        let socket = Socket::open().unwrap();
+        let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        server.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut payload = [0; 4096];
+        for _ in 0..3 {
+            client.send_to(&[1; 100], server.local_addr().unwrap()).unwrap();
+            let (_, peer) = server.recv_from(&mut payload).unwrap();
+            server.send_to(&[2; 1000], peer).unwrap();
+            client.recv_from(&mut payload).unwrap();
+        }
+        socket.dump(123).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut buffer = vec![0; 256 * 1024];
+        let mut found = None;
+        while Instant::now() < deadline && found.is_none() {
+            let length = socket.receive(&mut buffer).unwrap();
+            let mut offset = 0;
+            while offset + 16 <= length {
+                let data = &buffer[offset..length];
+                let n = u32::from_ne_bytes(data[..4].try_into().unwrap()) as usize;
+                assert!(n >= 16 && n <= data.len());
+                let kind = u16::from_ne_bytes(data[4..6].try_into().unwrap());
+                let flags = u16::from_ne_bytes(data[6..8].try_into().unwrap());
+                if let Some(r) = decode(kind, flags, &data[16..n]) {
+                    if r.key.original.source_port == client.local_addr().unwrap().port()
+                        && r.bytes.is_some_and(|b| b[0] >= 300 && b[1] >= 3000)
+                    {
+                        found = Some(r);
+                    }
+                }
+                offset += (n + 3) & !3;
+            }
+        }
+        let record = found.expect("dump must include both byte counters and connection ID");
+        assert!(
+            Command::new("conntrack")
+                .args(["-D", "-p", "udp", "--sport", &client.local_addr().unwrap().port().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut destroyed = false;
+        while Instant::now() < deadline && !destroyed {
+            let length = socket.receive(&mut buffer).unwrap();
+            let mut offset = 0;
+            while offset + 16 <= length {
+                let data = &buffer[offset..length];
+                let n = u32::from_ne_bytes(data[..4].try_into().unwrap()) as usize;
+                assert!(n >= 16 && n <= data.len());
+                let kind = u16::from_ne_bytes(data[4..6].try_into().unwrap());
+                let flags = u16::from_ne_bytes(data[6..8].try_into().unwrap());
+                if let Some(r) = decode(kind, flags, &data[16..n]) {
+                    if r.destroyed && r.key == record.key {
+                        assert!(r.bytes.unwrap()[1] >= record.bytes.unwrap()[1]);
+                        destroyed = true;
+                    }
+                }
+                offset += (n + 3) & !3;
+            }
+        }
+        assert!(destroyed, "must receive final counters on DESTROY");
     }
 }

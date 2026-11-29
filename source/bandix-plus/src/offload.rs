@@ -32,7 +32,7 @@ pub struct Manager {
 }
 
 fn run_nft(args: &[&str]) -> anyhow::Result<Option<Value>> {
-    let result = Command::new("nft").args(args).output()?;
+    let result = Command::new("nft").env("LC_ALL", "C").args(args).output()?;
     if !result.status.success() {
         let error = String::from_utf8_lossy(&result.stderr);
         if error.contains("No such file or directory") {
@@ -48,6 +48,7 @@ fn transaction(commands: Vec<Value>) -> anyhow::Result<()> {
         return Ok(());
     }
     let mut child = Command::new("nft")
+        .env("LC_ALL", "C")
         .args(["-j", "-f", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -82,7 +83,11 @@ fn canonical(cidr: &str) -> Option<(IpAddr, u8)> {
     let mask = if prefix == 0 { 0 } else { u128::MAX << (bits - prefix) };
     let network = value & mask;
     Some((
-        if bits == 32 { IpAddr::from(network as u32) } else { IpAddr::from(network) },
+        if bits == 32 {
+            IpAddr::from((network as u32).to_be_bytes())
+        } else {
+            IpAddr::from(network.to_be_bytes())
+        },
         prefix,
     ))
 }
@@ -216,6 +221,7 @@ impl Manager {
             let mut success = true;
             for selector in ["--orig-src", "--reply-src"] {
                 let result = Command::new("conntrack")
+                    .env("LC_ALL", "C")
                     .args(["-D", "-f", family, selector, &address])
                     .output()?;
                 let error = String::from_utf8_lossy(&result.stderr);
