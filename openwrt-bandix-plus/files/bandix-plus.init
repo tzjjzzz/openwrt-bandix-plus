@@ -17,6 +17,11 @@ append_iface() {
 	[ -n "$name" ] && IFACES="$IFACES $name"
 }
 
+append_conntrack_iface() {
+    local name="$1"
+    [ -n "$name" ] && CT_IFACES="$CT_IFACES $name"
+}
+
 start_service() {
 	local enable_traffic
 	local tc_backend
@@ -31,8 +36,14 @@ start_service() {
 	local data_dir
 	local log_level
 	local IFACES=""
+	local CT_IFACES=""
+	local auto_no_offload
+	local conntrack_interval
 
 	config_load 'bandix_plus'
+	config_get_bool auto_no_offload 'general' 'auto_no_offload' '0'
+	config_get conntrack_interval 'general' 'conntrack_interval' '2'
+	config_list_foreach 'general' 'conntrack_iface' append_conntrack_iface
 	config_get_bool enable_traffic 'general' 'enable_traffic' '1'
 	config_get log_level 'general' 'log_level'
 	config_get tc_backend 'general' 'tc_backend' 'auto'
@@ -65,6 +76,14 @@ start_service() {
 	procd_open_instance bandix-plus
 	procd_set_param command "$PROG"
 	procd_append_param command --enable-traffic
+    [ "$auto_no_offload" -eq 1 ] && procd_append_param command --auto-no-offload
+    if [ -n "$CT_IFACES" ]; then
+        procd_append_param command --conntrack-interval "$conntrack_interval"
+        local ct_iface
+        for ct_iface in $CT_IFACES; do
+            procd_append_param command --conntrack-iface "$ct_iface"
+        done
+    fi
 	procd_append_param command --log-level "$log_level"
 	procd_append_param command --tc-backend "$tc_backend"
 	procd_append_param command --tc-order "$tc_order"
