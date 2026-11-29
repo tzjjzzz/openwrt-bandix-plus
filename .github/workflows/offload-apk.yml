@@ -19,7 +19,7 @@ jobs:
         uses: openwrt/gh-action-sdk@main
         env:
           ARCH: aarch64_cortex-a53
-          PACKAGES: bandix-plus
+          PACKAGES: openwrt-bandix-plus
           NO_SHFMT_CHECK: 1
           V: s
       - name: Collect backend package
@@ -40,3 +40,4 @@ jobs:
           prerelease: true
           make_latest: false
           files: upload/*
+
