@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=bandix-plus
 PKG_VERSION:=0.1.3
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 PKG_LICENSE:=Apache-2.0
 PKG_MAINTAINER:=timsaya
@@ -13,11 +13,11 @@ include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/rust/rust-values.mk
 
 # This feature branch ships the tested aarch64 core built from ../source.
-RUST_BANDIX_PLUS_VERSION:=0.1.3-offload.1
+RUST_BANDIX_PLUS_VERSION:=0.1.3-offload.2
 RUST_BINARY_FILENAME:=bandix-plus-$(RUST_BANDIX_PLUS_VERSION)-$(RUSTC_TARGET_ARCH).tar.gz
 PKG_SOURCE:=$(RUST_BINARY_FILENAME)
 PKG_SOURCE_URL:=https://github.com/tzjjzzz/openwrt-bandix-plus/releases/download/v$(RUST_BANDIX_PLUS_VERSION)
-PKG_HASH:=b442ff66dee3d16c6f63ba5027f288ed6dcb4a8fb7ef6d98ef4613d47bade631
+PKG_HASH:=415353eb6c17a4a439e1360188668709a021162fa87f1d776b0398192f78521b
 
 define Package/$(PKG_NAME)
 	SECTION:=net

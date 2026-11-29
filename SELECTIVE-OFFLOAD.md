@@ -1,9 +1,9 @@
 # Bandix Plus 选择性卸载与 conntrack 统计
 
-本分支在 Bandix Plus 0.1.3 上增加两项可选功能，核心版本标识为 `0.1.3-offload.1`。
+本分支在 Bandix Plus 0.1.3 上增加两项可选功能，核心版本标识为 `0.1.3-offload.2`。
 Rust 核心源码位于 `source/`，上游提交记录在 `source/UPSTREAM.md`。
 配套 LuCI 位于 `tzjjzzz/luci-app-bandix-plus` 的同名 `feature/selective-offload` 分支。
-当前构建产物针对 `aarch64-unknown-linux-musl`。此功能分支的软件包依赖限定为 aarch64，二进制来自本仓库预发布 `v0.1.3-offload.1`，Makefile 固定其 SHA256。
+当前构建产物针对 `aarch64-unknown-linux-musl`。此功能分支的软件包依赖限定为 aarch64，二进制来自本仓库预发布 `v0.1.3-offload.2`，Makefile 固定其 SHA256。
 
 ## 设置
 
@@ -11,7 +11,7 @@ LuCI 的 Bandix Plus 设置页增加以下选项。
 
 - **自动排除限速流量的卸载**，默认关闭。复用核心当前生效的限速策略，涵盖设备限速、接口共享限速、接口下设备默认限速和定时规则。接口共享限速会排除整个接口及其地址段，设备策略会按 MAC 解析邻居 IPv4 和 IPv6 地址。
 - **使用 conntrack 统计的接口**，默认留空。选中的客户端接口统一使用 conntrack 累计字节差值，其余接口沿用 eBPF。限速执行继续使用已有 eBPF 逻辑。
-- **conntrack 采样周期**，默认 2 秒，可选 1、2、5 秒。一个工作线程持有 Netlink socket，同时接收连接事件和定期查询。连接结束时处理 DESTROY 的最终计数。
+- **conntrack 采样周期**，默认 2 秒，可选 1、2、5 秒。一个工作线程持有 Netlink socket，同时接收连接事件和定期查询。连接结束时处理 DESTROY 的最终计数。conntrack 派生速率用 5 秒滑动累计字节窗口计算，以平滑 PPE 延迟回写。累计字节仍使用精确差值。
 
 当前网络的推荐设置为开启自动排除，将 `br-lan` 选入 conntrack 统计接口，`guest` 保持原统计方式。现有的限速数值保留，由原有策略页面编辑。
 
@@ -54,7 +54,7 @@ logread -e bandix-plus
 
 ## 验证范围
 
-CI 运行 `46249675417` 已通过 95 项核心单元测试和 2 项隔离网络命名空间测试，并成功编译 aarch64 musl 二进制。命名空间测试覆盖 nft 规则创建与恢复，以及真实 Netlink 查询和 DESTROY 事件。LuCI 分支运行 `46249274751` 已通过 10 项设置校验、RPC 注册和刷新逻辑测试。后端 APK 构建运行 `46257592122` 已通过，LuCI APK 构建运行 `46253087310` 已通过。已下载验证后端 APK 的 SHA256、aarch64_cortex-a53 架构、AArch64 ELF 和启动脚本、配置默认值。路由器加载尚待验证。
+CI 运行 `46276640811` 已通过 97 项核心单元测试和 2 项隔离网络命名空间测试，并成功编译 aarch64 musl 二进制。命名空间测试覆盖 nft 规则创建与恢复，以及真实 Netlink 查询和 DESTROY 事件。LuCI 分支运行 `46249274751` 已通过 10 项设置校验、RPC 注册和刷新逻辑测试。后端 APK 构建待运行。LuCI APK 构建运行 `46253087310` 已通过。新版核心二进制 SHA256 为 `415353eb6c17a4a439e1360188668709a021162fa87f1d776b0398192f78521b`，已验证 aarch64 musl 构建。路由器加载尚待验证。
 
 IPQ50xx 的 PPE、nss-wifi、OpenClash 并存场景仍需在路由器上验收。检查 guest 的 TCP 与 UDP 双向限速、LAN 的 HW_OFFLOAD 保留、固件防火墙重载后的恢复，以及持续下载时 conntrack 计数是否增长。CPU 和内存占用需要在该路由器的实际连接量下测量。
 
@@ -71,18 +71,18 @@ make package/luci-app-bandix-plus/compile V=s
 
 ## APK 升级
 
-后端安装包已发布到本仓库预发布 `v0.1.3-offload.1`，文件为 `bandix-plus-0.1.3-r2.apk`，架构为 `aarch64_cortex-a53`。
-SHA256 为 `2b46f31924e2b193d03dceecde64882951b26b719af96c27d27490f27dca1c9d`。
+后端安装包待新版本 CI 发布，目标预发布为 `v0.1.3-offload.2`，包版本为 `bandix-plus-0.1.3-r3.apk`，架构为 `aarch64_cortex-a53`。
+新 APK 的 SHA256 将在构建通过后补入。
 包内含核心程序、procd 启动脚本、UCI 配置和补齐默认值的升级脚本。新增功能默认关闭。
 
-在路由器执行以下命令。此包使用 CI 构建密钥签名，安装时使用 `--allow-untrusted`，下载后先验证固定 SHA256。
+在路由器执行以下命令。此包使用 CI 构建密钥签名，安装时使用 `--allow-untrusted`，下载后先验证发布页提供的 SHA256SUMS-APK。
 
 ```sh
 (
     cd /tmp || exit 1
-    wget -O bandix-plus-0.1.3-r2.apk 'https://github.com/tzjjzzz/openwrt-bandix-plus/releases/download/v0.1.3-offload.1/bandix-plus-0.1.3-r2.apk' || exit 1
-    printf '%s  %s\n' '2b46f31924e2b193d03dceecde64882951b26b719af96c27d27490f27dca1c9d' 'bandix-plus-0.1.3-r2.apk' | sha256sum -c - || exit 1
-    apk add --allow-untrusted /tmp/bandix-plus-0.1.3-r2.apk || exit 1
+    wget -O bandix-plus-0.1.3-r3.apk 'https://github.com/tzjjzzz/openwrt-bandix-plus/releases/download/v0.1.3-offload.2/bandix-plus-0.1.3-r3.apk' || exit 1
+    printf '%s  %s\n' 'APK_SHA256' 'bandix-plus-0.1.3-r3.apk' | sha256sum -c - || exit 1
+    apk add --allow-untrusted /tmp/bandix-plus-0.1.3-r3.apk || exit 1
     /etc/init.d/bandix-plus restart
 )
 ```
