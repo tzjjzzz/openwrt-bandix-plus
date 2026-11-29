@@ -8,6 +8,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     env:
       BANDIX_BPF_TOOLCHAIN: nightly-2025-11-01
       CARGO_TERM_COLOR: never
@@ -50,7 +52,7 @@ jobs:
           mkdir -p ../dist/bandix-plus
           cp target/aarch64-unknown-linux-musl/release/bandix-plus ../dist/bandix-plus/
           aarch64-linux-musl-strip ../dist/bandix-plus/bandix-plus
-          tar -czf ../dist/bandix-plus-0.1.3-offload.1-aarch64-unknown-linux-musl.tar.gz -C ../dist bandix-plus
+          tar -czf ../dist/bandix-plus-0.1.3-offload.2-aarch64-unknown-linux-musl.tar.gz -C ../dist bandix-plus
           cd ../dist
           sha256sum *.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@v4
@@ -58,4 +60,19 @@ jobs:
           name: bandix-plus-aarch64-selective-offload
           path: |
             dist/*.tar.gz
+            dist/SHA256SUMS
+      - name: Publish tested core binary
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.3-offload.2
+          target_commitish: ${{ github.sha }}
+          name: Bandix Plus conntrack rate smoothing core
+          prerelease: true
+          make_latest: false
+          body: |
+            Core v0.1.3-offload.2 uses a five-second moving byte window for conntrack-derived display rates while retaining exact cumulative byte deltas.
+            CI tests and aarch64 musl cross-build are required before publishing.
+            Router-specific PPE counter timing still requires validation.
+          files: |
+            dist/bandix-plus-0.1.3-offload.2-aarch64-unknown-linux-musl.tar.gz
             dist/SHA256SUMS

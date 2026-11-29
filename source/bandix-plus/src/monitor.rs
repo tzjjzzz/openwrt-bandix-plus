@@ -12,6 +12,9 @@ use crate::utils::mac_utils;
 use crate::utils::system_utils;
 use crate::utils::time_utils;
 
+const CONNTRACK_RATE_WINDOW_MS: u64 = 5_000;
+type RateSamples = VecDeque<(u64, u64)>;
+
 fn pick_best_neighbor_state(a: &str, b: &str) -> String {
     let rank = |s: &str| match s {
         "REACHABLE" => 4,
@@ -46,6 +49,8 @@ pub struct MonitorRuntime {
     pub conntrack_status: Option<crate::conntrack::Status>,
     pub prev_iface_bytes: HashMap<InterfaceTrafficKey, u64>,
     pub prev_device_bytes: HashMap<DeviceTrafficKey, u64>,
+    conntrack_iface_rate_samples: HashMap<InterfaceTrafficKey, RateSamples>,
+    conntrack_device_rate_samples: HashMap<DeviceTrafficKey, RateSamples>,
     pub cumulative_iface: HashMap<u32, CounterQuad>,
     pub cumulative_device: HashMap<(u32, [u8; 6]), CounterQuad>,
     pub last_snapshot_ms: Option<u64>,
@@ -61,6 +66,7 @@ impl MonitorRuntime {
         let before = self.prev_device_bytes.len();
         self.prev_device_bytes.retain(|key, _| key.ifindex != ifindex || key.mac != mac);
         removed |= self.prev_device_bytes.len() != before;
+        self.conntrack_device_rate_samples.retain(|key, _| key.ifindex != ifindex || key.mac != mac);
         removed
     }
 }
@@ -1071,7 +1077,7 @@ pub fn collect_snapshot_with_conntrack(
     let now_ms = time_utils::now_millis();
     let mut iface_stats = read_iface_stats(ebpf)?;
     let mut device_stats = read_device_stats(ebpf)?;
-    if let Some(ct) = conntrack {
+    let conntrack_indexes: HashSet<u32> = if let Some(ct) = conntrack {
         let indexes: HashSet<_> = ct
             .status
             .enabled_interfaces
@@ -1083,7 +1089,12 @@ pub fn collect_snapshot_with_conntrack(
         iface_stats.extend(ct.interfaces.iter().filter(|(key, _)| indexes.contains(&key.ifindex)).map(|(key, value)| (*key, *value)));
         device_stats.extend(ct.devices.iter().filter(|(key, _)| indexes.contains(&key.ifindex)).map(|(key, value)| (*key, *value)));
         runtime.conntrack_status = Some(ct.status.clone());
-    }
+        runtime.conntrack_iface_rate_samples.retain(|key, _| indexes.contains(&key.ifindex));
+        runtime.conntrack_device_rate_samples.retain(|key, _| indexes.contains(&key.ifindex));
+        indexes
+    } else {
+        HashSet::new()
+    };
     let sec = if let Some(prev_ms) = runtime.last_snapshot_ms {
         ((now_ms.saturating_sub(prev_ms)) as f64 / 1000.0).max(0.001)
     } else {
@@ -1112,7 +1123,12 @@ pub fn collect_snapshot_with_conntrack(
             let prev = runtime.prev_iface_bytes.get(k).copied().unwrap_or(0);
             let delta = delta_bytes(v.bytes, prev);
             runtime.prev_iface_bytes.insert(*k, v.bytes);
-            fill_quad(k.ip_version, k.direction, &mut metrics, delta, sec);
+            if conntrack_indexes.contains(&k.ifindex) {
+                let rate = rate_from_samples(runtime.conntrack_iface_rate_samples.entry(*k).or_default(), now_ms, v.bytes);
+                fill_quad_with_rate(k.ip_version, k.direction, &mut metrics, delta, rate);
+            } else {
+                fill_quad(k.ip_version, k.direction, &mut metrics, delta, sec);
+            }
         }
         let zone = topology
             .by_ifindex(ifindex)
@@ -1239,7 +1255,12 @@ pub fn collect_snapshot_with_conntrack(
             let prev = runtime.prev_device_bytes.get(k).copied().unwrap_or(0);
             let delta = delta_bytes(v.bytes, prev);
             runtime.prev_device_bytes.insert(*k, v.bytes);
-            fill_quad(k.ip_version, k.direction, &mut entry.metrics, delta, sec);
+            if conntrack_indexes.contains(&k.ifindex) {
+                let rate = rate_from_samples(runtime.conntrack_device_rate_samples.entry(*k).or_default(), now_ms, v.bytes);
+                fill_quad_with_rate(k.ip_version, k.direction, &mut entry.metrics, delta, rate);
+            } else {
+                fill_quad(k.ip_version, k.direction, &mut entry.metrics, delta, sec);
+            }
         }
     }
 
@@ -1320,6 +1341,31 @@ fn delta_bytes(current: u64, previous: u64) -> u64 {
     }
 }
 
+/// Smooth conntrack-derived rates across hardware counter synchronization gaps.
+/// The byte totals remain exact deltas; only the displayed rate uses this window.
+fn rate_from_samples(samples: &mut RateSamples, now_ms: u64, cumulative_bytes: u64) -> u64 {
+    if samples.back().is_some_and(|(timestamp, _)| *timestamp == now_ms) {
+        *samples.back_mut().unwrap() = (now_ms, cumulative_bytes);
+    } else {
+        samples.push_back((now_ms, cumulative_bytes));
+    }
+
+    let cutoff = now_ms.saturating_sub(CONNTRACK_RATE_WINDOW_MS);
+    while samples.len() > 2 && samples.get(1).is_some_and(|(timestamp, _)| *timestamp <= cutoff) {
+        samples.pop_front();
+    }
+
+    let Some((start_ms, start_bytes)) = samples.front().copied() else {
+        return 0;
+    };
+    let elapsed_ms = now_ms.saturating_sub(start_ms);
+    if elapsed_ms == 0 {
+        return 0;
+    }
+    let bytes = cumulative_bytes.saturating_sub(start_bytes) as u128;
+    ((bytes * 8_000) / elapsed_ms as u128).min(u64::MAX as u128) as u64
+}
+
 /// 从 eBPF map 读取接口级流量统计
 fn read_iface_stats(ebpf: &mut Ebpf) -> anyhow::Result<HashMap<InterfaceTrafficKey, TrafficValue>> {
     let map = ebpf
@@ -1351,21 +1397,25 @@ fn read_device_stats(ebpf: &mut Ebpf) -> anyhow::Result<HashMap<DeviceTrafficKey
 /// 根据 IP 版本和方向填充四元组，bytes 存增量
 fn fill_quad(ip_version: u8, direction: u8, quad: &mut CounterQuad, delta_bytes: u64, sec: f64) {
     let delta_bps = ((delta_bytes as f64) * 8.0 / sec).round() as u64;
+    fill_quad_with_rate(ip_version, direction, quad, delta_bytes, delta_bps);
+}
+
+fn fill_quad_with_rate(ip_version: u8, direction: u8, quad: &mut CounterQuad, delta_bytes: u64, rate_bps: u64) {
     match (ip_version, direction) {
         (x, y) if x == IpVersion::V4 as u8 && y == TrafficDirection::Ingress as u8 => {
-            quad.up_v4_bps = quad.up_v4_bps.saturating_add(delta_bps);
+            quad.up_v4_bps = quad.up_v4_bps.saturating_add(rate_bps);
             quad.up_v4_bytes = quad.up_v4_bytes.saturating_add(delta_bytes);
         }
         (x, y) if x == IpVersion::V4 as u8 && y == TrafficDirection::Egress as u8 => {
-            quad.down_v4_bps = quad.down_v4_bps.saturating_add(delta_bps);
+            quad.down_v4_bps = quad.down_v4_bps.saturating_add(rate_bps);
             quad.down_v4_bytes = quad.down_v4_bytes.saturating_add(delta_bytes);
         }
         (x, y) if x == IpVersion::V6 as u8 && y == TrafficDirection::Ingress as u8 => {
-            quad.up_v6_bps = quad.up_v6_bps.saturating_add(delta_bps);
+            quad.up_v6_bps = quad.up_v6_bps.saturating_add(rate_bps);
             quad.up_v6_bytes = quad.up_v6_bytes.saturating_add(delta_bytes);
         }
         (x, y) if x == IpVersion::V6 as u8 && y == TrafficDirection::Egress as u8 => {
-            quad.down_v6_bps = quad.down_v6_bps.saturating_add(delta_bps);
+            quad.down_v6_bps = quad.down_v6_bps.saturating_add(rate_bps);
             quad.down_v6_bytes = quad.down_v6_bytes.saturating_add(delta_bytes);
         }
         _ => {}
@@ -1599,5 +1649,32 @@ mod boundary_tests {
 
         let (iface_cum, _) = h.cumulative_from_all();
         assert!(iface_cum.get(&7).is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod conntrack_rate_tests {
+    use super::{rate_from_samples, RateSamples};
+    use std::collections::VecDeque;
+
+    #[test]
+    fn rate_uses_elapsed_time_across_delayed_counter_updates() {
+        let mut samples: RateSamples = VecDeque::new();
+        assert_eq!(rate_from_samples(&mut samples, 1_000, 0), 0);
+        assert_eq!(rate_from_samples(&mut samples, 2_000, 0), 0);
+        assert_eq!(rate_from_samples(&mut samples, 3_000, 1_000), 4_000);
+        assert_eq!(rate_from_samples(&mut samples, 4_000, 1_000), 2_666);
+        assert_eq!(rate_from_samples(&mut samples, 5_000, 2_000), 4_000);
+    }
+
+    #[test]
+    fn rate_decays_to_zero_after_traffic_stops() {
+        let mut samples: RateSamples = VecDeque::new();
+        rate_from_samples(&mut samples, 1_000, 0);
+        rate_from_samples(&mut samples, 2_000, 0);
+        rate_from_samples(&mut samples, 3_000, 1_000);
+        assert!(rate_from_samples(&mut samples, 4_000, 1_000) > 0);
+        assert_eq!(rate_from_samples(&mut samples, 9_000, 1_000), 0);
     }
 }
