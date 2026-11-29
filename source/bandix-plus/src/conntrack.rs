@@ -32,7 +32,7 @@ pub struct Status {
 }
 
 pub struct Collector {
-    snapshot: Arc<Mutex<Snapshot>>,
+    snapshot: Arc<Mutex<Arc<Snapshot>>>,
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -46,14 +46,17 @@ impl Collector {
         let socket = Socket::open()?;
         let mut initial = Snapshot::default();
         initial.status.enabled_interfaces = ifaces.clone();
-        let snapshot = Arc::new(Mutex::new(initial));
+        let snapshot = Arc::new(Mutex::new(Arc::new(initial)));
         let stop = Arc::new(AtomicBool::new(false));
         let output = snapshot.clone();
         let should_stop = stop.clone();
         let worker = std::thread::Builder::new().name("bandix-conntrack".into()).spawn(move || {
             if let Err(error) = run(socket, ifaces, interval, &output, &should_stop) {
                 log::error!("conntrack collector stopped: {error:#}");
-                output.lock().unwrap().status.error = Some(error.to_string());
+                let mut published = output.lock().unwrap();
+                let mut failed = (**published).clone();
+                failed.status.error = Some(error.to_string());
+                *published = Arc::new(failed);
             }
         })?;
         Ok(Self {
@@ -62,8 +65,8 @@ impl Collector {
             worker: Some(worker),
         })
     }
-    pub fn snapshot(&self) -> Snapshot {
-        self.snapshot.lock().unwrap().clone()
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        Arc::clone(&self.snapshot.lock().unwrap())
     }
 }
 impl Drop for Collector {
@@ -170,13 +173,17 @@ struct Owner {
 
 fn owners(ifaces: &[String]) -> anyhow::Result<HashMap<IpAddr, Owner>> {
     let subnet_map = system_utils::list_interface_subnets()?;
-    let indexes: HashMap<_, _> = system_utils::list_interfaces()?
-        .into_iter()
-        .map(|i| (i.name, i.ifindex))
+    let indexes: HashMap<_, _> = ifaces
+        .iter()
+        .filter_map(|iface| {
+            let path = std::path::Path::new("/sys/class/net").join(iface).join("ifindex");
+            let ifindex = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
+            Some((iface.as_str(), ifindex))
+        })
         .collect();
     let mut result = HashMap::new();
     for neighbor in system_utils::list_neighbors_filtered(ifaces, &subnet_map)? {
-        if let (Ok(ip), Some(&ifindex)) = (neighbor.ip.parse(), indexes.get(&neighbor.dev)) {
+        if let (Ok(ip), Some(&ifindex)) = (neighbor.ip.parse(), indexes.get(neighbor.dev.as_str())) {
             result.insert(
                 ip,
                 Owner {
@@ -212,7 +219,7 @@ fn account(snapshot: &mut Snapshot, owner: Owner, version: u8, bytes: [u64; 2]) 
     }
 }
 
-fn run(mut socket: Socket, ifaces: Vec<String>, interval: u64, output: &Mutex<Snapshot>, stop: &AtomicBool) -> anyhow::Result<()> {
+fn run(mut socket: Socket, ifaces: Vec<String>, interval: u64, output: &Mutex<Arc<Snapshot>>, stop: &AtomicBool) -> anyhow::Result<()> {
     let mut ledger = Ledger::default();
     let mut snapshot = Snapshot::default();
     snapshot.status.enabled_interfaces = ifaces.clone();
@@ -255,7 +262,7 @@ fn run(mut socket: Socket, ifaces: Vec<String>, interval: u64, output: &Mutex<Sn
                 log::warn!("conntrack Netlink overflow; requesting resynchronization");
                 dump_interrupted = true;
                 next_dump = Instant::now();
-                *output.lock().unwrap() = snapshot.clone();
+                *output.lock().unwrap() = Arc::new(snapshot.clone());
                 continue;
             }
             Err(e) => return Err(e.into()),
@@ -320,7 +327,7 @@ fn run(mut socket: Socket, ifaces: Vec<String>, interval: u64, output: &Mutex<Sn
         }
         // Publish once per receive batch, never once per packet/event.
         if published.elapsed() >= Duration::from_secs(1) {
-            *output.lock().unwrap() = snapshot.clone();
+            *output.lock().unwrap() = Arc::new(snapshot.clone());
             published = Instant::now();
         }
     }

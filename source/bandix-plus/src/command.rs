@@ -238,7 +238,7 @@ async fn run_service(options: &Options) -> anyhow::Result<()> {
                     &mut runtime_guard,
                     collect_interval,
                     &collector_monitor_ifaces,
-                    ct_snapshot.as_ref(),
+                    ct_snapshot.as_deref(),
                 )
             };
             match result {

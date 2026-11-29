@@ -647,17 +647,18 @@ fn sync_device_map(ebpf: &mut Ebpf, desired: &HashMap<[u8; 6], RateLimitValue>) 
         .map_mut("DEVICE_LIMIT_GLOBAL")
         .ok_or_else(|| anyhow::anyhow!("DEVICE_LIMIT_GLOBAL map not found"))?;
     let mut map: AyaHashMap<_, DeviceGlobalLimitKey, RateLimitValue> = AyaHashMap::try_from(map)?;
-    let mut existing = HashSet::new();
+    let mut existing = HashMap::new();
     for entry in map.iter() {
-        let (k, _) = entry?;
-        existing.insert(k.mac);
+        let (key, value) = entry?;
+        existing.insert(key.mac, value);
     }
     for (mac, limit) in desired {
-        let key = DeviceGlobalLimitKey { mac: *mac, _pad: [0; 2] };
-        map.insert(key, *limit, 0)?;
-        existing.remove(mac);
+        if existing.remove(mac) != Some(*limit) {
+            let key = DeviceGlobalLimitKey { mac: *mac, _pad: [0; 2] };
+            map.insert(key, *limit, 0)?;
+        }
     }
-    for mac in existing {
+    for mac in existing.into_keys() {
         let _ = map.remove(&DeviceGlobalLimitKey { mac, _pad: [0; 2] });
     }
     Ok(())
@@ -668,21 +669,22 @@ fn sync_iface_device_map(ebpf: &mut Ebpf, desired: &HashMap<(u32, [u8; 6]), Rate
         .map_mut("DEVICE_LIMIT_IFACE")
         .ok_or_else(|| anyhow::anyhow!("DEVICE_LIMIT_IFACE map not found"))?;
     let mut map: AyaHashMap<_, DeviceIfaceLimitKey, RateLimitValue> = AyaHashMap::try_from(map)?;
-    let mut existing = HashSet::new();
+    let mut existing = HashMap::new();
     for entry in map.iter() {
-        let (k, _) = entry?;
-        existing.insert((k.ifindex, k.mac));
+        let (key, value) = entry?;
+        existing.insert((key.ifindex, key.mac), value);
     }
     for ((ifindex, mac), limit) in desired {
-        let key = DeviceIfaceLimitKey {
-            ifindex: *ifindex,
-            mac: *mac,
-            _pad: [0; 2],
-        };
-        map.insert(key, *limit, 0)?;
-        existing.remove(&(*ifindex, *mac));
+        if existing.remove(&(*ifindex, *mac)) != Some(*limit) {
+            let key = DeviceIfaceLimitKey {
+                ifindex: *ifindex,
+                mac: *mac,
+                _pad: [0; 2],
+            };
+            map.insert(key, *limit, 0)?;
+        }
     }
-    for (ifindex, mac) in existing {
+    for (ifindex, mac) in existing.into_keys() {
         let _ = map.remove(&DeviceIfaceLimitKey {
             ifindex,
             mac,
@@ -697,16 +699,17 @@ fn sync_iface_map(ebpf: &mut Ebpf, desired: &HashMap<u32, RateLimitValue>) -> an
         .map_mut("IFACE_LIMIT")
         .ok_or_else(|| anyhow::anyhow!("IFACE_LIMIT map not found"))?;
     let mut map: AyaHashMap<_, IfaceLimitKey, RateLimitValue> = AyaHashMap::try_from(map)?;
-    let mut existing = HashSet::new();
+    let mut existing = HashMap::new();
     for entry in map.iter() {
-        let (k, _) = entry?;
-        existing.insert(k.ifindex);
+        let (key, value) = entry?;
+        existing.insert(key.ifindex, value);
     }
     for (ifindex, limit) in desired {
-        map.insert(IfaceLimitKey { ifindex: *ifindex }, *limit, 0)?;
-        existing.remove(ifindex);
+        if existing.remove(ifindex) != Some(*limit) {
+            map.insert(IfaceLimitKey { ifindex: *ifindex }, *limit, 0)?;
+        }
     }
-    for ifindex in existing {
+    for ifindex in existing.into_keys() {
         let _ = map.remove(&IfaceLimitKey { ifindex });
     }
     Ok(())
