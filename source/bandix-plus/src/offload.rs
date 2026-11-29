@@ -177,6 +177,18 @@ fn scrub_counters(value: &mut Value) {
     }
 }
 
+// Older libnftables JSON schemas omit set comments. A set is owned only
+// when a previously verified, marked gate refers to that exact named set.
+fn gate_owns_set(gates: &BTreeMap<String, Value>, name: &str) -> bool {
+    let reference = format!("@{name}");
+    gates.values().any(|gate| {
+        gate["nftables"].as_array().into_iter().flatten()
+            .filter_map(|item| item.pointer("/rule/expr").and_then(Value::as_array))
+            .flatten()
+            .any(|expr| expr.pointer("/match/right").and_then(Value::as_str) == Some(reference.as_str()))
+    })
+}
+
 fn forward_rules_contain_flow(items: &[Value]) -> bool {
     items
         .iter()
@@ -312,18 +324,14 @@ impl Manager {
                 (V6, "ipv6_addr", expression_set(&networks(&desired.addresses, true))),
             ] {
                 let old = run_nft(&["-j", "list", "set", family, "fw4", name])?;
-                if let Some(old) = old {
+                if old.is_some() {
                     anyhow::ensure!(
-                        old["nftables"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .any(|x| x.pointer("/set/comment").and_then(Value::as_str) == Some(OWNER)),
+                        gate_owns_set(&existing, name),
                         "set name collision: {name}"
                     );
                     commands.push(json!({"flush":{"set":{"family":family,"table":"fw4","name":name}}}));
                 } else {
-                    let mut set = json!({"family":family,"table":"fw4","name":name,"type":kind,"comment":OWNER});
+                    let mut set = json!({"family":family,"table":"fw4","name":name,"type":kind});
                     if name != IFACES {
                         set["flags"] = json!(["interval"]);
                     }
@@ -380,7 +388,10 @@ impl Manager {
             }
             for name in [IFACES, V4, V6] {
                 if run_nft(&["-j", "list", "set", family, "fw4", name])?.is_some() {
-                    commands.push(json!({"delete":{"set":{"family":family,"table":"fw4","name":name}}}));
+                    let owned = gate_owns_set(&existing, name);
+                    if owned {
+                        commands.push(json!({"delete":{"set":{"family":family,"table":"fw4","name":name}}}));
+                    }
                 }
             }
         }
@@ -453,5 +464,8 @@ mod tests {
             .to_string();
         assert!(restored.contains("flowtable"));
         assert!(!restored.contains("bxp_gate_ft"));
+        transaction(vec![json!({"add":{"set":{"family":"inet","table":"fw4","name":V4,"type":"ipv4_addr"}}})]).unwrap();
+        Manager::default().table("inet", false, &Exclusions::default()).unwrap();
+        assert!(run_nft(&["-j", "list", "set", "inet", "fw4", V4]).unwrap().is_some(), "cleanup preserves unowned sets");
     }
 }

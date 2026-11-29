@@ -1399,4 +1399,28 @@ mod tests {
         let tuesday_0200 = chrono::Local.with_ymd_and_hms(2024, 1, 16, 2, 0, 0).unwrap().timestamp_millis() as u64;
         assert!(is_rule_active(&rule, tuesday_0200));
     }
+    #[test]
+    fn offload_exclusions_follow_limits_and_guest_whitelist() {
+        let mut runtime = init_runtime(parse_policy());
+        let topology = topology_with_guest();
+        let mac = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
+        let observed = [(2, mac)];
+        let now = monday_noon_2024_ms();
+        let limit = SetInterfaceRateLimitRequest {
+            iface: "guest0".into(), down_v4_kbps: 10000, down_v6_kbps: 0,
+            up_v4_kbps: 2000, up_v6_kbps: 0,
+        };
+        set_guest_default(&mut runtime, limit.clone(), &topology).unwrap();
+        assert!(offload_targets(&runtime, &observed, &topology, now).macs.contains(&mac));
+        add_guest_whitelist(&mut runtime, GuestWhitelistEntryRequest {
+            iface: "guest0".into(), mac: "aa:bb:cc:dd:ee:ff".into(),
+        }, &topology).unwrap();
+        assert!(offload_targets(&runtime, &observed, &topology, now).macs.is_empty());
+        set_iface_limit(&mut runtime, limit, &topology).unwrap();
+        let targets = offload_targets(&runtime, &observed, &topology, now);
+        assert_eq!(targets.interfaces, ["guest0".into()].into());
+        delete_iface_limit(&mut runtime, "guest0").unwrap();
+        assert!(offload_targets(&runtime, &observed, &topology, now).interfaces.is_empty());
+    }
+
 }
